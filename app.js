@@ -1,8 +1,9 @@
 /* Dashboard Profarma: implementação nova baseada somente na configuração declarativa report-spec.json. */
 const $ = (s, r=document) => r.querySelector(s);
-const state = { pages: [], files: [], rows: [], page: 0, from: null, to: null, dateTouched: false, filters: {}, cross: null, openSlicer: null, slicerSearch: '', sort: {}, tablePages: {}, min: null, max: null, booting: false, restoreTotal: 0, restoreDone: 0 };
+const state = { pages: [], files: [], rows: [], page: 0, from: null, to: null, savedPeriod: null, dateTouched: false, filters: {}, cross: null, openSlicer: null, slicerSearch: '', sort: {}, tablePages: {}, min: null, max: null, booting: false, restoreTotal: 0, restoreDone: 0 };
 const MONTHS = ['JANEIRO','FEVEREIRO','MARÇO','ABRIL','MAIO','JUNHO','JULHO','AGOSTO','SETEMBRO','OUTUBRO','NOVEMBRO','DEZEMBRO'];
 const DAYS = ['domingo','segunda-feira','terça-feira','quarta-feira','quinta-feira','sexta-feira','sábado'];
+const PERIOD_STORAGE_KEY = 'profarma-dashboard-period-v1';
 let toastTimer = 0;
 let xlsxPromise = null;
 let dbPromise = null;
@@ -128,7 +129,19 @@ function setCross(source, values) {
   else state.cross={source,values};
   state.openSlicer=null; render();
 }
-function clearFilters() { state.filters={};state.cross=null;state.dateTouched=false;state.from=state.min;state.to=state.max;state.tablePages={};render(); }
+function savePeriod() {
+  if(!state.from||!state.to)return;
+  state.savedPeriod={from:state.from,to:state.to};
+  try{localStorage.setItem(PERIOD_STORAGE_KEY,JSON.stringify(state.savedPeriod));}catch{}
+}
+function clearSavedPeriod() { state.savedPeriod=null;try{localStorage.removeItem(PERIOD_STORAGE_KEY);}catch{} }
+function clampPeriod(period) {
+  if(!period||!state.min||!state.max)return null;
+  const from=period.from<state.min?state.min:period.from>state.max?state.max:period.from;
+  const to=period.to<state.min?state.min:period.to>state.max?state.max:period.to;
+  return from<=to?{from,to}:null;
+}
+function clearFilters() { state.filters={};state.cross=null;state.dateTouched=false;state.from=state.min;state.to=state.max;savePeriod();state.tablePages={};render(); }
 function groupRows(rows,keyFn,sorter) {
   const m=new Map(); for(const r of rows){const k=keyFn(r);if(!m.has(k))m.set(k,[]);m.get(k).push(r);}
   const a=[...m.entries()].map(([key,items])=>({key,rows:items})); return a.sort(sorter||((x,y)=>String(x.key).localeCompare(String(y.key),'pt',{numeric:true})));
@@ -218,7 +231,7 @@ function renderSlicer(v,d) {
   d.classList.add('slicer');d.classList.toggle('slicer-open',state.openSlicer===slicerId);const field=v.f;d.innerHTML=`<div class="slicer-head">${esc(v.l||field)}</div>`;
   if(field==='DATA_ITINERARIO'){
     d.innerHTML+=`<div class="date-range"><input type="date" aria-label="Data inicial" value="${esc(state.from||'')}" min="${esc(state.min||'')}" max="${esc(state.max||'')}" data-date="from"><input type="date" aria-label="Data final" value="${esc(state.to||'')}" min="${esc(state.min||'')}" max="${esc(state.max||'')}" data-date="to"></div>`;
-    d.querySelectorAll('input[type=date]').forEach(inp=>inp.addEventListener('change',()=>{state[inp.dataset.date]=inp.value||null;state.dateTouched=true;if(state.from&&state.to&&state.from>state.to){const old=state.from;state.from=state.to;state.to=old;}state.tablePages={};render();}));return;
+    d.querySelectorAll('input[type=date]').forEach(inp=>inp.addEventListener('change',()=>{state[inp.dataset.date]=inp.value||null;state.dateTouched=true;if(state.from&&state.to&&state.from>state.to){const old=state.from;state.from=state.to;state.to=old;}savePeriod();state.tablePages={};render();}));return;
   }
   const options=[...new Set(state.rows.map(r=>r[field]).filter(x=>x!==null&&x!==undefined))].sort((a,b)=>String(a).localeCompare(String(b),'pt',{numeric:true}));const selected=state.filters[field];
   const label=!selected?'Tudo':selected.size===1?slicerValueLabel([...selected][0]):`${selected.size} selecionados`;
@@ -304,14 +317,17 @@ async function idbRemove(name) { const db=await idbOpen();return new Promise((re
 async function addFiles(fileList) {
   const errors=[];
   for(const file of fileList){try{const buffer=await file.arrayBuffer(),rows=await readRows(file.name,buffer),f={name:file.name,buffer,lm:file.lastModified||Date.now(),on:true,folder:monthFolder(file.name,rows),rawRows:rows};state.files=state.files.filter(x=>x.name!==f.name);state.files.push(f);await idbSave(f);await yieldToBrowser();}catch(e){errors.push(`${file.name}: ${e.message||'erro de leitura'}`);}}
-  state.openSlicer=null;rebuild();render();if(errors.length)showToast('Alguns arquivos não foram carregados: '+errors.join(' | '));
+  state.openSlicer=null;state.dateTouched=false;clearSavedPeriod();rebuild();savePeriod();render();if(errors.length)showToast('Alguns arquivos não foram carregados: '+errors.join(' | '));
 }
 function rebuild() {
   const active=[...state.files].filter(f=>f.on).sort((a,b)=>b.lm-a.lm),owner=new Map();
   for(const f of active){for(const r of f.rawRows){const d=dateKey(r.DATA_ITINERARIO);if(d&&!owner.has(d))owner.set(d,f);}}
   const raw=[];for(const f of active)for(const r of f.rawRows){const d=dateKey(r.DATA_ITINERARIO);if(d&&owner.get(d)===f)raw.push(r);}
   state.rows=prepareRows(raw);state.min=state.rows.reduce((a,r)=>!a||r._dt<a?r._dt:a,null);state.max=state.rows.reduce((a,r)=>!a||r._dt>a?r._dt:a,null);
-  if(!state.dateTouched){state.from=state.min;state.to=state.max;}
+  if(!state.dateTouched){
+    const latest=filePeriod(active[0]),preferred=clampPeriod(state.savedPeriod||latest||{from:state.min,to:state.max});
+    state.from=preferred?.from||state.min;state.to=preferred?.to||state.max;
+  }
   state.cross=null;state.tablePages={};
 }
 function showToast(message) { const old=$('.toast');old?.remove();const t=document.createElement('div');t.className='toast';t.textContent=message;document.body.appendChild(t);clearTimeout(toastTimer);toastTimer=setTimeout(()=>t.remove(),5000); }
@@ -383,9 +399,9 @@ $('#modalRoot').addEventListener('click',async e=>{if(e.target.id==='settingsMod
   if(action==='download-month'){const folder=b.dataset.folder;await downloadWorkbook(latestRowsForFolder(folder),`${folder}.xlsx`);return;}
   if(action==='view'){const f=state.files.find(x=>x.name===b.dataset.name);if(f)showPreview(f);return;}
   if(action==='download-file'){const f=state.files.find(x=>x.name===b.dataset.name);if(f)await downloadWorkbook(f.rawRows||[],`${individualTitle(f)}.xlsx`);return;}
-  if(action==='delete'){if(!confirm(`Excluir ${b.dataset.name} deste navegador?`))return;state.files=state.files.filter(f=>f.name!==b.dataset.name);await idbRemove(b.dataset.name);rebuild();render();renderSettings();return;}
+  if(action==='delete'){if(!confirm(`Excluir ${b.dataset.name} deste navegador?`))return;state.files=state.files.filter(f=>f.name!==b.dataset.name);await idbRemove(b.dataset.name);state.dateTouched=false;clearSavedPeriod();rebuild();savePeriod();render();renderSettings();return;}
 });
-$('#modalRoot').addEventListener('change',async e=>{const t=e.target;if(t.dataset.action==='move'){const f=state.files.find(x=>x.name===t.dataset.name);if(f){f.folder=t.value;await idbSave(f);renderSettings();}}else if(t.dataset.action==='toggle'){const f=state.files.find(x=>x.name===t.dataset.name);if(f){f.on=t.checked;await idbSave(f);rebuild();render();renderSettings();}}});
+$('#modalRoot').addEventListener('change',async e=>{const t=e.target;if(t.dataset.action==='move'){const f=state.files.find(x=>x.name===t.dataset.name);if(f){f.folder=t.value;await idbSave(f);renderSettings();}}else if(t.dataset.action==='toggle'){const f=state.files.find(x=>x.name===t.dataset.name);if(f){f.on=t.checked;await idbSave(f);state.dateTouched=false;clearSavedPeriod();rebuild();savePeriod();render();renderSettings();}}});
 $('#fileInput').addEventListener('change',async e=>{if(e.target.files.length)await addFiles([...e.target.files]);e.target.value='';if($('#settingsModal'))renderSettings();});
 let dragCount=0;window.addEventListener('dragenter',e=>{e.preventDefault();dragCount++;$('#dropOverlay').style.display='flex';});window.addEventListener('dragleave',()=>{dragCount=Math.max(0,dragCount-1);if(!dragCount)$('#dropOverlay').style.display='none';});window.addEventListener('dragover',e=>e.preventDefault());window.addEventListener('drop',async e=>{e.preventDefault();dragCount=0;$('#dropOverlay').style.display='none';if(e.dataTransfer.files.length)await addFiles([...e.dataTransfer.files]);});
 document.addEventListener('click',e=>{if(state.openSlicer&&!e.target.closest('.slicer-popup')&&!e.target.closest('.slicer-button')){state.openSlicer=null;render();}});
@@ -452,10 +468,11 @@ async function restoreFilesProgressively() {
       showToast(`Não foi possível restaurar ${item.name}: ${e.message||'erro de leitura'}`);
     }
   }
-  state.booting=false;rebuild();render();
+  state.booting=false;rebuild();savePeriod();render();
 }
 async function init() {
   try {
+    try{const saved=JSON.parse(localStorage.getItem(PERIOD_STORAGE_KEY)||'null');if(saved?.from&&saved?.to)state.savedPeriod={from:saved.from,to:saved.to};}catch{}
     const response=await fetch('report-spec.json',{cache:'no-store'});if(!response.ok)throw new Error('Não foi possível carregar a configuração visual.');
     const spec=await response.json();state.pages=spec.pages||[];
     render();
