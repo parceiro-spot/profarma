@@ -1,9 +1,10 @@
 /* Dashboard Profarma: implementação nova baseada somente na configuração declarativa report-spec.json. */
 const $ = (s, r=document) => r.querySelector(s);
-const state = { pages: [], files: [], rows: [], page: 0, from: null, to: null, savedPeriod: null, dateTouched: false, filters: {}, cross: null, openSlicer: null, slicerSearch: '', sort: {}, tablePages: {}, min: null, max: null, booting: false, restoreTotal: 0, restoreDone: 0 };
+const state = { pages: [], files: [], rows: [], page: 0, from: null, to: null, savedPeriod: null, dateTouched: false, filters: {}, cross: null, openSlicer: null, slicerSearch: '', sort: {}, tablePages: {}, min: null, max: null, compare: null, sameDays: false, booting: false, restoreTotal: 0, restoreDone: 0 };
 const MONTHS = ['JANEIRO','FEVEREIRO','MARÇO','ABRIL','MAIO','JUNHO','JULHO','AGOSTO','SETEMBRO','OUTUBRO','NOVEMBRO','DEZEMBRO'];
 const DAYS = ['domingo','segunda-feira','terça-feira','quarta-feira','quinta-feira','sexta-feira','sábado'];
 const PERIOD_STORAGE_KEY = 'profarma-dashboard-period-v1';
+const COMPARE_STORAGE_KEY = 'profarma-dashboard-compare-v1';
 let toastTimer = 0;
 let xlsxPromise = null;
 let dbPromise = null;
@@ -66,6 +67,14 @@ function zone(priority) {
   const p=Number(priority); const exact={43:'Dist NIT/SG',55:'Dist Zona Sul',61:'Dist Zona Oeste',71:'Dist Zona Norte',81:'Dist Baixada',9:'TP Campos',46:'TP Campos',11:'TP Itaocara',27:'TP Itaocara',15:'TP Friburgo',26:'TP Friburgo',16:'TP Sao Pedro',29:'TP Sao Pedro',24:'Viagem CD',32:'Viagem CD',20:'Barra Mansa',31:'Barra Mansa',40:'Specialty',75:'Agendamento'};
   return p>=83&&p<90?'DMIL Shopping':p>=64&&p<70?'DMIL Rua':p>=47&&p<53?'Tamoio NIT/SG':p>=53&&p<55?'Maricá/Alcântara':(exact[p]||'');
 }
+function driverName(r) {
+  const name=String(r.NOME_MOTORISTA??'').trim();
+  if(name&&!['nan','null','undefined'].includes(name.toLowerCase()))return name.slice(0,22).toUpperCase();
+  const st=norm(r.DOCUMENTO_STATUS);
+  if(st==='sem rota')return 'SEM ROTA';
+  if(['em rota','chegou','em transito','abortada'].includes(st))return 'EM ROTA';
+  return 'FINALIZACAO MANUAL';
+}
 function transformRow(input) {
   const r={}; for(const [k,v] of Object.entries(input)) r[String(fixEncoding(k)).trim()]=typeof v==='string'?fixEncoding(v.trim()):v;
   const dt=dateKey(r.DATA_ITINERARIO); if(!dt)return null;
@@ -81,7 +90,7 @@ function transformRow(input) {
     'Semana do Mês':week,'Semana do mes txt':'Sem '+week,'Dia Itinerário':DAYS[day.getDay()],'Ordem Dia':day.getDay()||7,
     SEGMENTO:explicitSegment||([1155,263].includes(num(r.REDE_CLIENTE))?'VAREJO':'DISTRIBUIÇÃO'),'Zona Prioridade':zone(priority),'Operação':operation(priority),
     'Transp BI':/^PARCEIRO\b/i.test(transport)?'PARCEIRO':transport,'TP BI':transfer,
-    NOME_MOTORISTA:String(r.NOME_MOTORISTA||'').slice(0,22).toUpperCase(),
+    NOME_MOTORISTA:driverName(r),
     'REDE CONCAT':network+' - '+brand,'CLIENTE CONCAT':String(r.CODIGO_INTERNO_CLIENTE??'')+' - '+String(r.CLIENTE??''),
     'COLUNA APONTAMENTO':ap?'OK':'SEM APONTAMENTO','EMISSAO ABREVIADA':String(r.EMISSAO_DOCUMENTO??'').slice(0,5),VALOR:num(r.VALOR),_occurrence:occurrence};
   return result;
@@ -274,13 +283,80 @@ function renderTabs() {
   $('#clearSelection')?.addEventListener('click',()=>{state.cross=null;render();});
   tabs.querySelectorAll('[data-tab]').forEach(b=>b.addEventListener('click',()=>{state.page=Number(b.dataset.tab);state.cross=null;state.openSlicer=null;state.tablePages={};render();window.scrollTo(0,0);}));
 }
+
+/* ===== Mês no calendário + comparação entre meses ===== */
+const CMP_METRICS=['Total NFs','On time','Aderência','Apontamento','Volumetria','Entregas','Fora do prazo','NFs em aberto','Valor aberto'];
+const LOWER_BETTER=new Set(['Fora do prazo','NFs em aberto','Valor aberto','Total fora']);
+function monthKeys() { return [...new Set(state.rows.map(r=>r._dt.slice(0,7)))].sort().reverse(); }
+function monthLabel(k) { return `${MONTHS[Number(k.slice(5,7))-1]} ${k.slice(2,4)}`; }
+function monthRange(k) {
+  const y=Number(k.slice(0,4)),m=Number(k.slice(5,7)),last=new Date(y,m,0).getDate();
+  return {from:`${k}-01`,to:`${k}-${String(last).padStart(2,'0')}`};
+}
+function clampedMonthRange(k) {
+  const r=monthRange(k);return {from:r.from<state.min?state.min:r.from,to:r.to>state.max?state.max:r.to};
+}
+function currentMonthKey() {
+  if(!state.from||!state.to||state.from.slice(0,7)!==state.to.slice(0,7))return '';
+  const k=state.from.slice(0,7),r=clampedMonthRange(k);
+  return r.from===state.from&&r.to===state.to?k:'';
+}
+function selectMonth(k) {
+  if(k==='ALL'){state.from=state.min;state.to=state.max;}
+  else if(k){const r=clampedMonthRange(k);state.from=r.from;state.to=r.to;}
+  else return;
+  state.dateTouched=true;state.cross=null;state.tablePages={};savePeriod();render();
+}
+function rowsBetween(from,to) {
+  let rows=state.rows.filter(r=>r._dt>=from&&r._dt<=to);
+  for(const [field,set] of Object.entries(state.filters)) if(set&&set.size) rows=rows.filter(r=>set.has(r[field]));
+  if(state.cross) rows=rows.filter(r=>selectionMatches(r,state.cross.values));
+  return rows;
+}
+function compareRange() {
+  if(!state.compare)return null;
+  const full=monthRange(state.compare);let {from,to}=full;
+  if(state.sameDays&&state.from&&state.to&&state.from.slice(0,7)===state.to.slice(0,7)){
+    const d1=state.from.slice(8,10),d2=Number(state.to.slice(8,10)),last=Number(full.to.slice(8,10));
+    from=`${state.compare}-${d1}`;to=`${state.compare}-${String(Math.min(d2,last)).padStart(2,'0')}`;
+  }
+  return {from,to};
+}
+function deltaHtml(metric,a,b) {
+  if(a==null||b==null||!Number.isFinite(+a)||!Number.isFinite(+b))return '<span class="dl">—</span>';
+  const diff=a-b;if(Math.abs(diff)<1e-9)return '<span class="dl">=</span>';
+  const good=LOWER_BETTER.has(metric)?diff<0:diff>0,sign=diff>0?'+':'−';
+  const txt=isPct(metric)?`${sign}${(Math.abs(diff)*100).toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2})} p.p.`:`${sign}${displayMetric(metric,Math.abs(diff))}${b?` (${sign}${Math.abs(diff/b*100).toLocaleString('pt-BR',{maximumFractionDigits:1})}%)`:''}`;
+  return `<span class="dl ${good?'good':'bad'}">${diff>0?'▲':'▼'} ${esc(txt)}</span>`;
+}
+function renderPeriodBar() {
+  const bar=$('#periodbar');if(!bar)return;
+  if(!state.rows.length){bar.hidden=true;bar.replaceChildren();return;}
+  bar.hidden=false;
+  const keys=monthKeys(),cur=currentMonthKey();
+  if(state.compare&&!keys.includes(state.compare))state.compare=null;
+  const labelA=cur?monthLabel(cur):`${formatDate(state.from)} a ${formatDate(state.to)}`;
+  let html=`<label>Mês <select id="monthSel"><option value="" ${cur?'':'selected'}>Personalizado</option><option value="ALL">Todo o período</option>${keys.map(k=>`<option value="${k}" ${k===cur?'selected':''}>${esc(monthLabel(k))}</option>`).join('')}</select></label>`;
+  html+=`<label>Comparar com <select id="cmpSel"><option value="">Nenhum</option>${keys.map(k=>`<option value="${k}" ${k===state.compare?'selected':''}>${esc(monthLabel(k))}</option>`).join('')}</select></label>`;
+  html+=`<label class="chk"><input type="checkbox" id="sameDays" ${state.sameDays?'checked':''}> Mesmos dias do mês</label>`;
+  const rg=compareRange();
+  if(rg){
+    const A=measure(rowsBetween(state.from,state.to)),B=measure(rowsBetween(rg.from,rg.to));
+    const labelB=monthLabel(state.compare)+(state.sameDays?` (${formatDate(rg.from).slice(0,5)}–${formatDate(rg.to).slice(0,5)})`:'');
+    html+=`<div class="cmp-grid"><div class="cmp-head"><b>${esc(labelA)}</b> <span>vs</span> <b>${esc(labelB)}</b></div>`+CMP_METRICS.map(m=>`<div class="cmp-chip"><div class="cmp-name">${esc(m)}</div><div class="cmp-vals"><b>${esc(displayMetric(m,A[m]))}</b><span>${esc(displayMetric(m,B[m]))}</span></div>${deltaHtml(m,A[m],B[m])}</div>`).join('')+`</div>`;
+  }
+  bar.innerHTML=html;
+  $('#monthSel').addEventListener('change',e=>selectMonth(e.target.value));
+  $('#cmpSel').addEventListener('change',e=>{state.compare=e.target.value||null;try{state.compare?localStorage.setItem(COMPARE_STORAGE_KEY,state.compare):localStorage.removeItem(COMPARE_STORAGE_KEY);}catch{}render();});
+  $('#sameDays').addEventListener('change',e=>{state.sameDays=e.target.checked;render();});
+}
 function render() {
   const page=state.pages[state.page];if(!page)return;
   const canvas=$('#canvas');const H=Math.max(...page.v.map(v=>v.y+v.h))+30;canvas.replaceChildren();canvas.style.width=page.w+'px';canvas.style.height=H+'px';canvas.style.background=page.bg||'#fff';
   if(state.rows.length){page.v.forEach((v,i)=>canvas.appendChild(renderVisual(v,i,page)));addShotButton(canvas,page);}
   else {const empty=document.createElement('section');empty.id='empty';empty.innerHTML='<h2>Dashboard Profarma</h2><p>Adicione a planilha de operação para carregar os indicadores, filtros e tabelas. A planilha será processada e armazenada somente neste navegador.</p><button type="button" id="emptyUpload">Selecionar planilha</button>';canvas.appendChild(empty);$('#emptyUpload').addEventListener('click',()=>$('#fileInput').click());}
   const mobile=matchMedia('(max-width:700px)').matches;const scale=mobile?1:Math.max(.35,Math.min(2.5,document.documentElement.clientWidth/page.w));canvas.style.transform=`scale(${scale})`;$('#viewport').style.height=`${H*scale}px`;$('#viewport').style.overflowX=mobile?'auto':'hidden';
-  renderTabs();updateInfo();
+  renderPeriodBar();renderTabs();updateInfo();
 }
 function csvRows(text) {
   if(text.charCodeAt(0)===0xfeff)text=text.slice(1);const first=text.split(/\r?\n/,1)[0]||'';const delim=(first.split(';').length>first.split(',').length)?';':',';
@@ -473,6 +549,7 @@ async function restoreFilesProgressively() {
 async function init() {
   try {
     try{const saved=JSON.parse(localStorage.getItem(PERIOD_STORAGE_KEY)||'null');if(saved?.from&&saved?.to)state.savedPeriod={from:saved.from,to:saved.to};}catch{}
+    try{state.compare=localStorage.getItem(COMPARE_STORAGE_KEY)||null;}catch{}
     const response=await fetch('report-spec.json',{cache:'no-store'});if(!response.ok)throw new Error('Não foi possível carregar a configuração visual.');
     const spec=await response.json();state.pages=spec.pages||[];
     render();

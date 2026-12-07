@@ -24,3 +24,8 @@ Sirva esta pasta por HTTP e abra `index.html`. A página carrega `app.js`, `app.
 - **Tela cheia a 100% de zoom:** o painel passa a ocupar toda a largura da janela (antes só ficava assim a 125%). A barra superior foi removida; a engrenagem e a informação das planilhas ficam na faixa de baixo.
 - **Cores do BI:** os cards seguem as regras condicionais do relatório (Aderência verde a partir de 95%; On time verde a partir de 88%; Apontamento verde só em 100%). Gráficos de pendência em vermelho.
 - **Gráficos:** barras mais largas como no BI, mês centralizado embaixo do grupo (e o ano nas pendências), valores em R$ nas pendências por semana, e TOP 15 com a transportadora acima do nome do motorista.
+
+## Novidades (mês no calendário, comparação e motorista)
+- **Seletor de mês:** faixa no topo com a lista "Mês" (ex.: NOVEMBRO 26). Ao escolher, o período vira o mês inteiro; "Todo o período" e "Personalizado" também existem. A seleção manual de datas continua funcionando e, se não coincidir com um mês cheio, o seletor mostra "Personalizado".
+- **Comparação entre meses:** em "Comparar com" escolha outro mês para ver Total NFs, On time, Aderência, Apontamento, Volumetria, Entregas, Fora do prazo, NFs em aberto e Valor aberto lado a lado, com variação (▲/▼ verde = melhor, vermelho = pior; p.p. nos percentuais). "Mesmos dias do mês" compara só o mesmo intervalo de dias (útil com mês em andamento). Respeita os filtros e a seleção cruzada ativos. A escolha de comparação fica salva no navegador.
+- **Motorista em branco:** linhas sem motorista na base agora aparecem como SEM ROTA, EM ROTA ou FINALIZACAO MANUAL (conforme DOCUMENTO_STATUS), mesma regra do PBIX corrigido, em vez de "(Em branco)".

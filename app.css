@@ -12,3 +12,16 @@ body{padding-top:0;padding-bottom:58px}
 .shot-btn:hover{background:#e8f3ed;opacity:1}.shot-btn:disabled{opacity:.6;cursor:wait}
 @media(max-width:1200px){#info{display:none}}
 @media(max-width:700px){body{padding-top:0;padding-bottom:94px}#topbar{height:0;padding:0}.gear{right:6px;top:auto;bottom:calc(60px + env(safe-area-inset-bottom,0px));width:38px;height:38px}}
+
+/* mês no calendário + comparação */
+#periodbar{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;padding:8px 14px;background:var(--bar);border-bottom:1px solid var(--line);font-size:13px;color:var(--ink)}
+#periodbar[hidden]{display:none}
+#periodbar label{display:flex;align-items:center;gap:6px;font-weight:600}
+#periodbar select{padding:5px 8px;border:1px solid var(--line);border-radius:6px;background:#fff;font:inherit;color:var(--ink)}
+#periodbar .chk{font-weight:400}
+.cmp-grid{flex:1 1 100%;display:flex;flex-wrap:wrap;align-items:stretch;gap:8px}
+.cmp-head{flex:1 1 100%;font-size:13px}.cmp-head span{color:var(--muted);margin:0 4px}
+.cmp-chip{background:#fff;border:1px solid var(--line);border-radius:8px;padding:6px 10px;min-width:140px}
+.cmp-name{font-size:11px;color:var(--muted)}
+.cmp-vals{display:flex;gap:8px;align-items:baseline;font-size:15px}.cmp-vals span{color:var(--muted);font-size:12px}
+.dl{font-size:11px;color:var(--muted)}.dl.good{color:var(--green)}.dl.bad{color:var(--red)}
